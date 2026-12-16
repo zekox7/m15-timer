@@ -2,17 +2,19 @@ name: timer
 on:
   workflow_dispatch:
   schedule:
-    # Restarts the chain if a run ever fails to request the next one. GitHub may delay or drop it.
-    - cron: '23 */2 * * *'
+    # GitHub's own cron, four times an hour just before each M15 close. GitHub may delay or drop any of them, so the
+    # chain below stays the regular clock; a cron run asks for the start the chain missed and restarts a broken chain.
+    - cron: '13,28,43,58 * * * *'
 permissions:
   actions: write
   contents: read
 concurrency:
-  group: timer
+  # Chain runs and cron runs queue separately, so a cron run never replaces the waiting chain run.
+  group: timer-${{ github.event_name }}
   cancel-in-progress: false
 jobs:
   tick:
-    if: vars.TIMER_ENABLED == 'true' && github.repository == 'zekox7/m15-timer'
+    if: github.event_name == 'workflow_dispatch' && vars.TIMER_ENABLED == 'true' && github.repository == 'zekox7/m15-timer'
     runs-on: ubuntu-latest
     # The environment's wait timer holds the job for 13 minutes without using a runner.
     environment: wait
@@ -32,3 +34,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tick.py chain
+  scheduled:
+    if: github.event_name == 'schedule' && vars.TIMER_ENABLED == 'true' && github.repository == 'zekox7/m15-timer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restart the chain if it stopped
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tick.py revive
+      - name: Ask for the start only if the chain did not
+        env:
+          TARGET_REPO: ${{ secrets.TARGET_REPO }}
+          GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
+          CONNECTION_KEY: ${{ secrets.CONNECTION_KEY }}
+        run: python3 tick.py schedule

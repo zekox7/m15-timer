@@ -1,0 +1,34 @@
+name: timer
+on:
+  workflow_dispatch:
+  schedule:
+    # Restarts the chain if a run ever fails to request the next one. GitHub may delay or drop it.
+    - cron: '23 */2 * * *'
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: timer
+  cancel-in-progress: false
+jobs:
+  tick:
+    if: vars.TIMER_ENABLED == 'true' && github.repository == 'zekox7/m15-timer'
+    runs-on: ubuntu-latest
+    # The environment's wait timer holds the job for 13 minutes without using a runner.
+    environment: wait
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ask for one start on the M15 close
+        env:
+          TARGET_REPO: ${{ secrets.TARGET_REPO }}
+          GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
+          CONNECTION_KEY: ${{ secrets.CONNECTION_KEY }}
+        run: python3 tick.py
+      - name: Continue the chain
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tick.py chain

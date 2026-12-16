@@ -2,6 +2,8 @@
 
 `python3 tick.py` waits for the next quarter-hour close and requests one start when that slot is due.
 `python3 tick.py chain` starts the next timer run, unless a newer timer run already continues the chain.
+`python3 tick.py schedule` is GitHub's own cron: it asks for the start only when the chain did not, 150 seconds after the close.
+`python3 tick.py revive` starts the chain again when no chain run is waiting or running.
 """
 import base64
 import datetime
@@ -57,17 +59,17 @@ def gateway(path, method='GET', body=None):
     return json.loads(raw) if raw else {}
 
 
-def tick():
+def tick(source='timer', delay=60):
     now = time.time()
     last = int(now) // SLOT * SLOT
     late = now - last
-    if late < 60:
-        time.sleep(60 - late)  # one minute after the close, so the closed candle is available
+    if late < delay:
+        time.sleep(delay - late)  # after the close, so the closed candle is available
         slot = last
     elif late <= 420:
         slot = last
     else:
-        time.sleep(last + SLOT + 60 - now)
+        time.sleep(last + SLOT + delay - now)
         slot = last + SLOT
     used = None
     try:
@@ -87,29 +89,42 @@ def tick():
             return
     except Exception:
         pass
-    gateway('/actions/workflows/monitor.yml/dispatches', 'POST', {'ref': 'main', 'inputs': {'source': 'timer'}})
+    asked = time.time()
+    gateway('/actions/workflows/monitor.yml/dispatches', 'POST', {'ref': 'main', 'inputs': {'source': source}})
     print('slot ' + stamp + ': start requested')
+    for _ in range(6):  # the request returns no run; look for the run it created
+        time.sleep(5)
+        try:
+            runs = gateway('/actions/runs?per_page=1').get('workflow_runs') or []
+            if runs and datetime.datetime.fromisoformat(runs[0]['created_at'].replace('Z', '+00:00')).timestamp() >= asked - 5:
+                print('slot ' + stamp + ': start confirmed')
+                return
+        except Exception:
+            pass
+    print('slot ' + stamp + ': start not seen after 30 seconds')
 
 
-def chain():
+def chain(revive=False):
     repo, me = os.environ['GITHUB_REPOSITORY'], int(os.environ['GITHUB_RUN_ID'])
     headers = {'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'], 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json'}
     base = 'https://api.github.com/repos/' + repo + '/actions/workflows/timer.yml'
     try:
         with urllib.request.urlopen(urllib.request.Request(base + '/runs?per_page=30', headers=headers), timeout=30) as response:
             runs = json.loads(response.read()).get('workflow_runs') or []
-        if any(r['status'] != 'completed' and r['id'] > me for r in runs):
-            print('a newer timer run continues the chain')
+        # Only chain runs count: a cron run of this workflow never continues the chain.
+        if any(r['event'] == 'workflow_dispatch' and r['status'] != 'completed' and (revive or r['id'] > me) for r in runs):
+            print('the chain is alive' if revive else 'a newer timer run continues the chain')
             return
     except Exception:
         print('run list unreadable; continuing the chain')
     urllib.request.urlopen(urllib.request.Request(base + '/dispatches', method='POST', headers=headers, data=json.dumps({'ref': 'main'}).encode()), timeout=30).close()
-    print('next timer run requested')
+    print('chain restarted' if revive else 'next timer run requested')
 
 
 if __name__ == '__main__':
     try:
-        chain() if sys.argv[1:] == ['chain'] else tick()
+        mode = sys.argv[1] if sys.argv[1:] else 'tick'
+        chain() if mode == 'chain' else chain(True) if mode == 'revive' else tick('timer_schedule', 150) if mode == 'schedule' else tick()
     except Exception as error:
         print('stopped: ' + type(error).__name__)
         raise SystemExit(1)

@@ -1,3 +1,3 @@
-# m15-timer
 
-A small public timer. Every 15 minutes it asks one private workflow to start. It holds no application code and no data.
+
+Two clocks run here: a chain of runs that each wait 13 minutes, and GitHub's own cron as a backup that restarts the chain.

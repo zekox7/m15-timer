@@ -2,9 +2,10 @@ name: timer
 on:
   workflow_dispatch:
   schedule:
-    # GitHub's own cron, four times an hour just before each M15 close. GitHub may delay or drop any of them, so the
-    # chain below stays the regular clock; a cron run asks for the start the chain missed and restarts a broken chain.
-    - cron: '13,28,43,58 * * * *'
+    # GitHub's own cron at its shortest interval. Measured 2026-12-17: GitHub starts only a small part of this account's
+    # scheduled events (about two a day in the private repository, none here in the first hours), so twelve chances an hour
+    # replace four. A cron run only restarts a broken chain and asks for a start the chain missed; it never adds a start.
+    - cron: '*/5 * * * *'
 permissions:
   actions: write
   contents: read

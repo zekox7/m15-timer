@@ -8,13 +8,13 @@ on:
 permissions:
   actions: write
   contents: read
-concurrency:
-  # Chain runs and cron runs queue separately, so a cron run never replaces the waiting chain run.
-  group: timer-${{ github.event_name }}
-  cancel-in-progress: false
 jobs:
   tick:
     if: github.event_name == 'workflow_dispatch' && vars.TIMER_ENABLED == 'true' && github.repository == 'zekox7/m15-timer'
+    # Job-level groups: chain jobs queue one behind another, while the 5-minute job below never holds the next chain run back.
+    concurrency:
+      group: timer-tick
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     # The environment's wait timer holds the job for 13 minutes without using a runner.
     environment: wait
@@ -34,8 +34,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tick.py chain
+  extra:
+    # Runs beside the waiting chain job: inside the owner's 5-minute window it asks for the starts 5 and 10 minutes after
+    # the close; outside it ends at once. Public runner minutes are free; each private start still bills one minute.
+    if: github.event_name == 'workflow_dispatch' && vars.TIMER_ENABLED == 'true' && github.repository == 'zekox7/m15-timer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ask for the 5-minute starts
+        env:
+          TARGET_REPO: ${{ secrets.TARGET_REPO }}
+          GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
+          CONNECTION_KEY: ${{ secrets.CONNECTION_KEY }}
+        run: python3 tick.py extra
   scheduled:
     if: github.event_name == 'schedule' && vars.TIMER_ENABLED == 'true' && github.repository == 'zekox7/m15-timer'
+    concurrency:
+      group: timer-schedule
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

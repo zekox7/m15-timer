@@ -79,7 +79,9 @@ def tick(source='timer', delay=60):
     request(slot, source)
 
 
-def request(slot, source, recent=480):
+def request(slot, source, recent=None):
+    if recent is None:  # inside the 5-minute window the previous start is only 5 minutes old and must not cancel this one
+        recent = 200 if planned(slot - GRID) and slot % 1800 else 480
     used = None
     try:
         state = json.loads(base64.b64decode(gateway('/contents/state.json?ref=monitor-state')['content']))

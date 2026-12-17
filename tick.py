@@ -3,7 +3,7 @@
 `python3 tick.py` waits for the next quarter-hour close and requests one start when that slot is due.
 `python3 tick.py extra` asks for the two starts 5 and 10 minutes after the close, only inside the 5-minute window.
 `python3 tick.py chain` starts the next timer run, unless a newer timer run already continues the chain.
-`python3 tick.py schedule` is GitHub's own cron: it asks for the start only when the chain did not, 150 seconds after the close.
+`python3 tick.py schedule` is GitHub's own cron: it asks for the newest planned start only when no start exists, 150 seconds after the close.
 `python3 tick.py revive` starts the chain again when no chain run is waiting or running.
 """
 import base64
@@ -115,6 +115,19 @@ def request(slot, source, recent=None):
     print('slot ' + stamp + ': start not seen after 30 seconds')
 
 
+def scheduled():
+    """GitHub's own cron (every 5 minutes when GitHub fires it): the newest planned slot of the last 15 minutes, asked for
+    150 seconds after its close and only when no start exists since about that slot. It never adds a start."""
+    now = time.time()
+    base = int(now) // GRID * GRID
+    for slot in (base, base - GRID, base - 2 * GRID):
+        if planned(slot):
+            time.sleep(max(0, slot + 150 - now))
+            request(slot, 'timer_schedule', 280 if planned(slot - GRID) else 900)
+            return
+    print('no planned slot in the last 15 minutes')
+
+
 def extra():
     """Inside the 5-minute window: the starts 5 and 10 minutes after the M15 close the chain run already asked for."""
     base = int(time.time()) // SLOT * SLOT
@@ -142,14 +155,21 @@ def chain(revive=False):
             return
     except Exception:
         print('run list unreadable; continuing the chain')
-    urllib.request.urlopen(urllib.request.Request(base + '/dispatches', method='POST', headers=headers, data=json.dumps({'ref': 'main'}).encode()), timeout=30).close()
+    for attempt in range(3):  # one refused request must not end the chain
+        try:
+            urllib.request.urlopen(urllib.request.Request(base + '/dispatches', method='POST', headers=headers, data=json.dumps({'ref': 'main'}).encode()), timeout=30).close()
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(10)
     print('chain restarted' if revive else 'next timer run requested')
 
 
 if __name__ == '__main__':
     try:
         mode = sys.argv[1] if sys.argv[1:] else 'tick'
-        chain() if mode == 'chain' else extra() if mode == 'extra' else chain(True) if mode == 'revive' else tick('timer_schedule', 150) if mode == 'schedule' else tick()
+        chain() if mode == 'chain' else extra() if mode == 'extra' else chain(True) if mode == 'revive' else scheduled() if mode == 'schedule' else tick()
     except Exception as error:
         print('stopped: ' + type(error).__name__)
         raise SystemExit(1)

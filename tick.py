@@ -1,6 +1,7 @@
 """Public timer. It only asks another workflow to start on M15 closes: no trading code, no prices, no response bodies printed.
 
 `python3 tick.py` waits for the next quarter-hour close and requests one start when that slot is due.
+`python3 tick.py extra` asks for the two starts 5 and 10 minutes after the close, only inside the 5-minute window.
 `python3 tick.py chain` starts the next timer run, unless a newer timer run already continues the chain.
 `python3 tick.py schedule` is GitHub's own cron: it asks for the start only when the chain did not, 150 seconds after the close.
 `python3 tick.py revive` starts the chain again when no chain run is waiting or running.
@@ -14,6 +15,9 @@ import time
 import urllib.request
 
 SLOT = 900
+GRID = 300
+# The owner's 5-minute window (UTC hours, start inclusive, end exclusive); 30 minutes otherwise. Mirror plannedSlot in freeMonitor.ts.
+HOT = (12, 15)
 # Every private start bills one of the 2,000 free minutes a month; the timer stops well below it.
 BUDGET = 1900
 UTC = datetime.timezone.utc
@@ -30,7 +34,7 @@ def planned(slot):
     if not market_open(slot):
         return slot % 21600 == 0  # weekend: four starts a day keep reports and expiries moving
     hour = datetime.datetime.fromtimestamp(slot, UTC).hour
-    return slot % (SLOT if 3 <= hour < 19 else 1800) == 0  # every 15 minutes 03:00-19:00 UTC, every 30 otherwise
+    return slot % (GRID if HOT[0] <= hour < HOT[1] else 1800) == 0  # every 5 minutes in the window, every 30 otherwise
 
 
 def due(slot, used):
@@ -43,8 +47,9 @@ def due(slot, used):
         return False
     d = datetime.datetime.fromtimestamp(slot, UTC)
     end = int(datetime.datetime(d.year + (d.month == 12), d.month % 12 + 1, 1, tzinfo=UTC).timestamp())
-    remaining = sum(1 for t in range(slot, end, SLOT) if planned(t))
-    step = SLOT if left >= remaining else 1800 if left * 2 >= remaining else 3600
+    remaining = sum(1 for t in range(slot, end, GRID) if planned(t))
+    # Short allowance: thin the 5-minute window first (to M15 closes), then everything to 30 and 60 minutes.
+    step = GRID if left >= remaining else SLOT if left * 2 >= remaining else 1800 if left * 3 >= remaining else 3600
     return slot % step == 0
 
 
@@ -71,6 +76,10 @@ def tick(source='timer', delay=60):
     else:
         time.sleep(last + SLOT + delay - now)
         slot = last + SLOT
+    request(slot, source)
+
+
+def request(slot, source, recent=480):
     used = None
     try:
         state = json.loads(base64.b64decode(gateway('/contents/state.json?ref=monitor-state')['content']))
@@ -84,7 +93,7 @@ def tick(source='timer', delay=60):
         return
     try:
         runs = gateway('/actions/runs?per_page=1').get('workflow_runs') or []
-        if runs and time.time() - datetime.datetime.fromisoformat(runs[0]['created_at'].replace('Z', '+00:00')).timestamp() < 480:
+        if runs and time.time() - datetime.datetime.fromisoformat(runs[0]['created_at'].replace('Z', '+00:00')).timestamp() < recent:
             print('slot ' + stamp + ': a start already exists')
             return
     except Exception:
@@ -102,6 +111,20 @@ def tick(source='timer', delay=60):
         except Exception:
             pass
     print('slot ' + stamp + ': start not seen after 30 seconds')
+
+
+def extra():
+    """Inside the 5-minute window: the starts 5 and 10 minutes after the M15 close the chain run already asked for."""
+    base = int(time.time()) // SLOT * SLOT
+    for slot in (base + GRID, base + 2 * GRID):
+        if not planned(slot):
+            print('outside the 5-minute window')
+            return
+        wait = slot + 60 - time.time()
+        if wait < -120:
+            continue
+        time.sleep(max(0, wait))
+        request(slot, 'timer', 200)
 
 
 def chain(revive=False):
@@ -124,7 +147,7 @@ def chain(revive=False):
 if __name__ == '__main__':
     try:
         mode = sys.argv[1] if sys.argv[1:] else 'tick'
-        chain() if mode == 'chain' else chain(True) if mode == 'revive' else tick('timer_schedule', 150) if mode == 'schedule' else tick()
+        chain() if mode == 'chain' else extra() if mode == 'extra' else chain(True) if mode == 'revive' else tick('timer_schedule', 150) if mode == 'schedule' else tick()
     except Exception as error:
         print('stopped: ' + type(error).__name__)
         raise SystemExit(1)
